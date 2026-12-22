@@ -31,8 +31,9 @@ jobs:
         run: ls packages/cli/dist
       - name: Smoke test
         run: |
-          BIN=$(ls -d packages/cli/dist/cli-linux-x64*/bin | head -1)
-          for f in "$BIN"/*; do echo "$f"; "$f" --version; done
+          BIN=packages/cli/dist/cli-linux-x64/bin/arxcode
+          "$BIN" --version
+          "$BIN" --help | head -20
       - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:
