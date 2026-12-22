@@ -22,6 +22,9 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
+      - name: Test task contract
+        working-directory: packages/cli
+        run: bun test src/services/task
       - name: Build CLI
         working-directory: packages/cli
         run: bun run build -- --skip-web-ui && rm -rf dist/.bun
@@ -34,6 +37,12 @@ jobs:
           BIN=packages/cli/dist/cli-linux-x64/bin/arxcode
           "$BIN" --version
           "$BIN" --help | head -20
+          BIN=$PWD/$BIN
+          T=$(mktemp -d) && cd "$T"
+          "$BIN" task init "smoke"
+          sed -i "s/- \[ \]/- [x]/; s/^echo replace.*/true/" .arx/task.md
+          "$BIN" task check
+          ! "$BIN" task init "again"
       - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:

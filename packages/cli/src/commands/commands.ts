@@ -346,6 +346,20 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
       ],
     }),
+    Spec.make("task", {
+      description: "ARX task contract: define done, then prove it",
+      commands: [
+        Spec.make("init", {
+          description: "Create .arx/task.md",
+          params: {
+            goal: Argument.String("goal").pipe(Argument.withDescription("What the task must achieve"), Argument.optional),
+          },
+        }),
+        Spec.make("check", {
+          description: "Run the verify commands and write an honest status to .arx/report.md",
+        }),
+      ],
+    }),
     Spec.make("models", {
       description: "List all available models",
       globalFlags: ServerFlags,
