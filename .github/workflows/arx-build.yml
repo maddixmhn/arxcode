@@ -1,0 +1,48 @@
+name: ARX Code build
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arx-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Set up Bun and install
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Build CLI
+        working-directory: packages/cli
+        run: bun run build && rm -rf dist/.bun
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: List outputs
+        run: ls packages/cli/dist
+      - name: Smoke test
+        run: |
+          BIN=$(ls -d packages/cli/dist/cli-linux-x64*/bin | head -1)
+          for f in "$BIN"/*; do echo "$f"; "$f" --version; done
+      - name: Upload Linux build
+        uses: actions/upload-artifact@v4
+        with:
+          name: arxcode-linux-x64
+          path: packages/cli/dist/cli-linux-x64*/
+          retention-days: 14
+      - name: Upload macOS builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: arxcode-macos
+          path: packages/cli/dist/cli-darwin-*/
+          retention-days: 14
+          if-no-files-found: ignore

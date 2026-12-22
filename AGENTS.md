@@ -1,3 +1,9 @@
+# ARX Code
+
+This repository is ARX Code, based on OpenCode. Read `docs/arx/PLAN.md` first. Keep the MIT license and OpenCode credit. Builds run on GitHub Actions. Work on a branch and open a pull request; never push to `dev` directly. The team is anonymous: only the names `arx` and `arxproman` appear.
+
+---
+
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client` (it also regenerates the Rust client's API files in `packages/cli-rs`, which needs `rustfmt`). Do not edit generated client files directly.
 - Keep `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) in sync at all times; see `packages/ai/AGENTS.md` and `packages/ai-rs/AGENTS.md`.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
