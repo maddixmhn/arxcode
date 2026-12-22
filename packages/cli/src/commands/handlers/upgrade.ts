@@ -7,17 +7,25 @@ import { handlePromptErrors } from "../../ui/prompt"
 import { OPENCODE_VERSION } from "../../version"
 import { stripVTControlCharacters } from "node:util"
 
+const ARX_NO_UPDATE_FEED = true
+
 export default Runtime.handler(
   Commands.commands.upgrade,
   Effect.fn("cli.upgrade")(
     function* (input) {
       intro("Upgrade")
+      // ARX Code has no release feed yet; the upstream feed would install OpenCode over it.
+      if (ARX_NO_UPDATE_FEED) {
+        log.warn("ARX Code updates are not available yet. Download new builds from GitHub.")
+        outro("Done")
+        return
+      }
       const updater = yield* Updater.Service
       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
       if (!method)
         return yield* Effect.fail(
           (yield* updater.managed(Option.getOrUndefined(input.target))) ??
-            new Error("Could not detect the installation method. Pass --method to choose how to upgrade OpenCode."),
+            new Error("Could not detect the installation method. Pass --method to choose how to upgrade ARX Code."),
         )
 
       log.info(`Using method: ${method}`)
