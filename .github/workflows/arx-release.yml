@@ -1,0 +1,106 @@
+name: ARX Code release
+
+on:
+  push:
+    tags: ["arx-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Test task contract
+        working-directory: packages/cli
+        run: bun test src/services/task
+      - name: Build CLI
+        working-directory: packages/cli
+        run: bun run build -- --skip-web-ui && rm -rf dist/.bun
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Package
+        run: |
+          mkdir out
+          for dir in packages/cli/dist/cli-*/; do
+            name=$(basename "$dir"); target=${name#cli-}
+            cp LICENSE NOTICE.md "$dir/bin/"
+            case "$target" in
+              windows-*) (cd "$dir/bin" && zip -qr "$GITHUB_WORKSPACE/out/arxcode-$target.zip" .) ;;
+              *) tar -czf "out/arxcode-$target.tar.gz" -C "$dir/bin" . ;;
+            esac
+          done
+          cp install out/install.sh
+          (cd out && sha256sum arxcode-* > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out/
+          retention-days: 7
+
+  # Every system installs and runs the packaged file before anything is published.
+  try:
+    needs: build
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: Install and run
+        if: runner.os != 'Windows'
+        run: |
+          ARXCODE_BASE_URL="file://$PWD/out" ARXCODE_INSTALL_DIR="$HOME/bin-arx" sh out/install.sh
+          "$HOME/bin-arx/arxcode" --version
+          mkdir t && cd t && "$HOME/bin-arx/arxcode" task init smoke && test -f .arx/task.md
+      - name: Refuse a changed file
+        if: runner.os == 'Linux'
+        run: |
+          for f in out/arxcode-linux-x64*.tar.gz; do echo x >> "$f"; done
+          ! ARXCODE_BASE_URL="file://$PWD/out" ARXCODE_INSTALL_DIR="$HOME/bad" sh out/install.sh
+          test ! -e "$HOME/bad/arxcode"
+      - name: Unpack and run
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive out/arxcode-windows-x64.zip app
+          ./app/arxcode.exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  publish:
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'N'
+          Install on macOS or Linux:
+
+          ```sh
+          curl -fsSL https://github.com/maddixmhn/arxcode/releases/latest/download/install.sh | sh
+          ```
+
+          Windows: download `arxcode-windows-x64.zip`, unpack it and run `arxcode.exe`.
+
+          The files are not signed by Apple or Microsoft yet, so a system warning is possible. Check downloads with `SHA256SUMS`.
+
+          ARX Code is based on OpenCode (MIT) and is not affiliated with its authors.
+          N
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "ARX Code ${GITHUB_REF_NAME#arx-v}" --notes-file notes.md
