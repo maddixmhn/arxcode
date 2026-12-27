@@ -1,0 +1,51 @@
+# Dependabot runs on GitHub. Security fixes come as one pull request per ecosystem.
+# Other upgrades follow the upstream project, so they are off here.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - "/.github/release/cf"
+      - "/.github/release/wrangler"
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 0
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: bun
+    directories:
+      - "/"
+      - "/sdks/vscode"
+      - "/packages/desktop/perf"
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 0
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: cargo
+    directories:
+      - "/packages/ai-rs"
+      - "/packages/cli-rs"
+      - "/packages/desktop"
+      - "/packages/process-daemon"
+      - "/packages/ai-rs/fuzz"
+      - "/packages/desktop/apps/browser-engine"
+      - "/packages/desktop/apps/office-engine"
+      - "/packages/desktop/tools/terminal-wasm"
+      - "/packages/process-daemon/tests/ghostty-effects"
+      - "/packages/process-daemon/tests/transport-retained"
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 0
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: docker
+    directories:
+      - "/packages/cli"
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 0
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+    schedule: { interval: monthly }
+    open-pull-requests-limit: 0
+    groups:
+      security: { applies-to: security-updates, patterns: ["*"] }
