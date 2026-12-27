@@ -9,6 +9,8 @@
 
 An open-source coding agent that works on your machine, not someone's cloud.
 
+[فارسی](README.fa.md)
+
 </div>
 
 ---
