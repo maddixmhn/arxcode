@@ -1,4 +1,17 @@
+<div align="center">
+
+<img src="./.github/arx-mark-dark.svg#gh-light-mode-only" width="88" alt="ARX">
+<img src="./.github/arx-mark-light.svg#gh-dark-mode-only" width="88" alt="ARX">
+
 # ARX Code
+
+**The coding agent you run.**
+
+An open-source coding agent that works on your machine, not someone's cloud.
+
+</div>
+
+---
 
 ARX Code is the coding agent of ARX, an independent Intelligence Operating System built by **arx** and **arxproman**.
 
