@@ -1,0 +1,11 @@
+codex	openai/codex	Terminal agent, sandbox
+gemini-cli	google-gemini/gemini-cli	Terminal agent
+qwen-code	QwenLM/qwen-code	Terminal agent for open models
+zcode	zai-org/ZCode	Coding agent
+goose	aaif-goose/goose	Desktop and terminal agent
+openhands	OpenHands/OpenHands	Agent with its own workspace
+cline	cline/cline	Agent inside the editor
+aider	Aider-AI/aider	Pair programming with git
+acp	agentclientprotocol/agent-client-protocol	Agents inside editors
+mcp-servers	modelcontextprotocol/servers	MCP reference servers
+playwright-mcp	microsoft/playwright-mcp	Browser for the agent

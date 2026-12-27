@@ -1,0 +1,3 @@
+{ "skip": ["anomalyco/opencode"], "fields": {
+ "agents": { "title": "Coding agents and harnesses", "keep": 40, "queries": ["topic:coding-agent", "ai coding agent cli", "agent harness", "topic:agentic-coding", "coding agent tui"], "not": "awesome|course|tutorial|prompt collection|leaked|list of", "always": ["openai/codex", "google-gemini/gemini-cli", "QwenLM/qwen-code", "zai-org/ZCode", "aaif-goose/goose"] },
+ "tools": { "title": "MCP, ACP, skills and sandboxes", "keep": 40, "queries": ["topic:mcp-server", "agent client protocol", "topic:agent-skills", "agent sandbox isolation", "llm router gateway"], "not": "awesome|course|tutorial|list of" } } }
