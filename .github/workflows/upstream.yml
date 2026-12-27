@@ -1,0 +1,35 @@
+name: upstream
+on:
+  schedule: [{ cron: "0 4 2 * *" }]
+  workflow_dispatch: {}
+  pull_request: { paths: ["upstream/**", ".github/workflows/upstream.yml"] }
+permissions: { contents: read }
+concurrency: "upstream-${{ github.ref }}"
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions: { contents: write, pull-requests: write, issues: write }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: node --test upstream/tests/*.mjs
+      - run: |
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          upstream/update.sh; (cd upstream && node radar.mjs)
+          cat upstream/PROPOSALS.md >> "$GITHUB_STEP_SUMMARY"
+          cp upstream/PROPOSALS.md "$RUNNER_TEMP/radar.md"; git add upstream; git stash -q
+          code=0; upstream/base-update.sh "$RUNNER_TEMP/base.md" || code=$?; cat "$RUNNER_TEMP/base.md" >> "$GITHUB_STEP_SUMMARY"
+          [ $code = 0 ] || [ $code = 2 ] || exit $code
+          echo "code=$code" >> "$GITHUB_ENV"
+      # On a pull request everything above is a rehearsal; only the monthly run proposes changes, and nothing is merged by itself.
+      - if: github.event_name != 'pull_request'
+        run: |
+          main=$(git rev-parse HEAD)
+          offer() { git switch -qC "$1"; git commit -qm "$2"; git push -qf origin "$1"
+            if [ "$(gh pr view "$1" --json state -q .state 2>/dev/null)" = OPEN ]; then gh pr edit "$1" --body-file "$3"; else gh pr create --head "$1" --title "$2" --body-file "$3"; fi; }
+          if ! git diff --cached --quiet; then offer upstream/base "Update from the original project" "$RUNNER_TEMP/base.md"; fi
+          if [ "$code" = 2 ]; then n=$(gh issue list --state open --search 'in:title "Update from the original project"' --json number -q '.[0].number // empty')
+            if [ -n "$n" ]; then gh issue edit "$n" --body-file "$RUNNER_TEMP/base.md"; else gh issue create --title "Update from the original project" --body-file "$RUNNER_TEMP/base.md"; fi; fi
+          git switch -q --detach "$main"
+          if git stash pop -q && ! git diff --cached --quiet HEAD; then offer upstream/radar "New projects and versions" "$RUNNER_TEMP/radar.md"; fi
