@@ -23,6 +23,7 @@ It runs in the terminal, reads and edits your code, runs commands and tests, and
 
 Builds run on GitHub Actions, not on your own machine. Open **Actions → ARX Code build → Run workflow**, then download the `arxcode-*` artifact when it finishes.
 
+See the [desktop preview guide](docs/arx/DESKTOP.md) for Rune, worktrees and manual packaging.
 ## Credits
 
 Based on [OpenCode](https://github.com/anomalyco/opencode) (MIT). See [NOTICE.md](NOTICE.md) and [LICENSE](LICENSE).

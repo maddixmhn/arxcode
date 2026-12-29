@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ARX Code
+Name[fa]=کد ARX
+Exec=/usr/lib/arx-code/arx-code --live
+Icon=arx-code
+Categories=Development;IDE;
+Terminal=false

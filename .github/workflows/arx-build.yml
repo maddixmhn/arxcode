@@ -41,7 +41,16 @@ jobs:
           T=$(mktemp -d) && cd "$T"
           "$BIN" task init "smoke"
           sed -i "s/- \[ \]/- [x]/; s/^echo replace.*/true/" .arx/task.md
-          "$BIN" task check
+          if "$BIN" task check 2>preview; then exit 1; fi
+          test ! -e .arx/report.md
+          digest=$(sed -n 's/^arxcode task check --approve //p' preview)
+          test "${#digest}" = 64
+          sed -i 's/^true$/touch unexpected/' .arx/task.md
+          if "$BIN" task check --approve "$digest"; then exit 1; fi
+          test ! -e unexpected
+          sed -i 's/^touch unexpected$/true/' .arx/task.md
+          "$BIN" task check --approve "$digest"
+          grep -q '^# Status: DONE' .arx/report.md
           ! "$BIN" task init "again"
       - name: Upload Linux build
         uses: actions/upload-artifact@v4

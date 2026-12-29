@@ -356,7 +356,13 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("check", {
-          description: "Run the verify commands and write an honest status to .arx/report.md",
+          description: "Preview verification commands or run an approved list",
+          params: {
+            approve: Flag.String("approve").pipe(
+              Flag.withDescription("Digest shown by task check"),
+              Flag.optional,
+            ),
+          },
         }),
       ],
     }),

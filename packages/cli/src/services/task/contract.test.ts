@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { parse, report, run, status, template } from "./contract"
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { approval, taskPath } from "./workspace"
+import { REPORT_FILE, parse, report, run, status, template } from "./contract"
 
 describe("task contract", () => {
   test("template round-trips", () => {
@@ -23,5 +27,33 @@ describe("task contract", () => {
     expect(r.status).toBe("NOT DONE")
     expect(r.text).toContain("FAIL")
     expect(r.text).toContain("boom")
+  })
+})
+
+describe("task approval", () => {
+  test("binds approval to the directory and ordered commands", () => {
+    const digest = approval(".", ["true", "false"])
+    expect(approval("./", ["true", "false"])).toBe(digest)
+    expect(approval("..", ["true", "false"])).not.toBe(digest)
+    expect(approval(".", ["false", "true"])).not.toBe(digest)
+    expect(approval(".", ["true", "true"])).not.toBe(digest)
+  })
+
+  test("rejects redirected task directories and reports", () => {
+    const root = mkdtempSync(join(tmpdir(), "arx-check-"))
+    try {
+      const dir = join(root, ".arx")
+      symlinkSync(root, dir, "junction")
+      expect(() => taskPath(root, REPORT_FILE)).toThrow()
+      unlinkSync(dir)
+      mkdirSync(dir)
+      const file = taskPath(root, REPORT_FILE)
+      writeFileSync(file, "previous report")
+      expect(taskPath(root, REPORT_FILE)).toBe(file)
+      linkSync(file, join(root, "other"))
+      expect(() => taskPath(root, REPORT_FILE)).toThrow()
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
   })
 })
