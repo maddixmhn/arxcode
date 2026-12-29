@@ -1,5 +1,8 @@
 name: ARX Code desktop previews
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [arx-desktop]
 permissions:
   contents: read
 
