@@ -1,18 +1,11 @@
 //! The running-work activity popover (`session-activity-panel`) above the composer capsule.
 
-#[cfg(target_arch = "wasm32")]
-pub mod split_bridge;
-#[cfg(target_arch = "wasm32")]
-pub use split_bridge::panel;
-
-#[cfg(target_arch = "wasm32")]
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, KeyEvent, PointerEvent, Transition, Tx, col, el, row, text};
+use rune::{El, KeyEvent, PointerEvent, Transition, Tx, col, el, row, text};
 use rune_knobs::Knobs;
 use session_view::focus::FocusExt;
 use session_view::palette::{Elevate as _, Pal};
@@ -20,9 +13,9 @@ use session_view::popover::ViewportWindow;
 use session_view::style::UI;
 use session_view::virtual_key::{with_prefixed_key, with_u64_key};
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::{cache, marks, open_child, panel_clock, shells};
-use crate::{PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, Running, Shell, SubagentModel, SubagentsHost, activity, jobs, panel_row, shells_view};
+mod nest;
+
+use crate::{PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, Running, Shell, SubagentModel, SubagentsHost, activity, cache, jobs, marks, open_child, panel_clock, panel_row, shells, shells_view};
 
 const PANEL_MIN_W: f32 = 240.0;
 /// Desktop's `max-height: min(270px, …)`.
@@ -40,42 +33,33 @@ thread_local! {
 /// edges aligned, one 28pt row per running subagent with its model's provider logo (or fallback kind mark, `marks`), a named agent's badge
 /// (none for the default `general`), its task in muted text, and its run time in a shared
 /// right-aligned 11pt trailing column, then one per background script or shell with its mark
-/// and command. The task fills the space before the trailing column and fades out where it's
+/// and command. Nested subagents sit indented under the subagent that started them, with a
+/// curved hairline rail and branch in the gutter. The task fills the space before the trailing column and fades out where it's
 /// cut once the menu reaches [`PANEL_W`], the width a shell's panel opens at, so a list with
 /// shells in it opens at that width and drilling in doesn't jump. Hovering a row swaps its run
 /// time for a Stop pill pinned to the same right edge that asks once more before it stops
 /// anything (`shells_view::end`). Past 270pt the rows scroll inside the menu, fading only where
 /// rows hide under its edge, and nothing draws outside it. Its corners are concentric with the
 /// rows' (`PANEL_PAD` + `ROW_RADIUS`), the lit row on `row_active` as every popover's is.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
-    panel_impl(host, p, id)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn panel_any<H: 'static>(host: &dyn Any, p: &Pal, id: &str) -> Option<El> {
-    panel_impl(host.downcast_ref::<H>()?, p, id)
-}
-
-fn panel_impl<H: PanelHost>(raw: &H, p: &Pal, id: &str) -> Option<El> {
-    let host = raw.as_subagents_host()?;
     if !host.shells().activity.is_open() { return None; }
-    if host.shells().activity.is_detail() { return raw.shells_panel(p, id); }
+    if host.shells().activity.is_detail() { return shells_view::panel(host, p, id); }
     let layout = prepare_panel_layout(host, id)?;
-    let clock = ops_panel_clock(host);
-    let scroll_key = format!("activity-scroll-{id}");
+    let clock = panel_clock(host);
+    let scroll_key = ["activity-scroll-", id].concat();
     let window = ViewportWindow::read_if_overflow(&scroll_key, "activity-list", layout.total_h, PANEL_MAX_H);
     let slot_count = layout.items.len() + layout.scripts.len() + layout.media.len() + layout.shell_items.len() + usize::from(layout.has_sep);
     let mut list = WindowedList::new(window, slot_count);
-    for it in layout.items.iter() {
-        list.push(layout.row_h, || build_subagent_row(raw, host, p, id, it, clock, layout.time_w));
+    for row in layout.rows.iter() {
+        let it = &layout.items[row.index];
+        list.push(layout.row_h, || build_subagent_row(host, p, id, it, row, clock, layout.time_w));
     }
     if layout.has_sep {
         list.push(SEP_H, || el().key("activity-sep").w_full().py(4.0).child(session_view::popover::divider(p, "rule")));
     }
-    for sc in &layout.scripts { list.push(layout.row_h, || raw.script_row(p, sc, layout.time_w)); }
-    for m in &layout.media { list.push(layout.row_h, || raw.media_row(p, m, layout.time_w)); }
-    for sh in &layout.shell_items { list.push(layout.row_h, || raw.shell_row(p, sh, layout.time_w)); }
+    for sc in &layout.scripts { list.push(layout.row_h, || shells_view::script_row(host, p, sc, layout.time_w)); }
+    for m in &layout.media { list.push(layout.row_h, || shells_view::media_row(host, p, m, layout.time_w)); }
+    for sh in &layout.shell_items { list.push(layout.row_h, || shells_view::row_of(host, p, sh, layout.time_w)); }
     // `MenuScroll` (`activity-chips.tsx:214`). What it holds comes in with the list, not on fades
     // of its own.
     let mut viewport = col().w_full().h(layout.h).scroll_margin(PANEL_PAD).instant_changes();
@@ -132,6 +116,8 @@ impl WindowedList {
 
 struct PanelLayout {
     items: Rc<[Running]>,
+    /// Rows in depth-first order so each nested subagent follows the subagent that started it.
+    rows: Vec<nest::NestRow>,
     scripts: Vec<jobs::Script>,
     media: Vec<jobs::Media>,
     shell_items: Vec<Shell>,
@@ -151,14 +137,14 @@ pub(crate) fn panel_width() -> f32 {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn shells_view_ready() -> bool { split_bridge::shells_view_ready() }
+fn shells_view_ready() -> bool { shells::split_bridge::is_ready() }
 #[cfg(not(target_arch = "wasm32"))]
 fn shells_view_ready() -> bool { true }
 
 fn span_cache_key(stamp: (u64, u64), font_epoch: u64, system_fonts: bool, locale: (&'static str, u64), items: &[Running], media: &[jobs::Media]) -> u64 {
     let mut items_h = DefaultHasher::new();
     items.len().hash(&mut items_h);
-    for it in items { (it.agent.as_str(), it.label.as_str()).hash(&mut items_h); }
+    for it in items { (it.agent.as_str(), it.label.as_str(), it.depth).hash(&mut items_h); }
     let mut media_h = DefaultHasher::new();
     media.len().hash(&mut media_h);
     for m in media { (m.file.as_str(), m.model.as_deref(), m.progress.as_deref()).hash(&mut media_h); }
@@ -175,23 +161,23 @@ fn measure_span_raw(items: &[Running], media: &[jobs::Media]) -> (f32, bool) {
     for it in items {
         let name = subagent_name(it);
         let badge = if name.is_empty() { 0.0 } else {
-            let bw = ops_badge_w(&name);
+            let bw = shells_view::badge_w(&name);
             all_finite &= bw.is_finite();
             bw + 6.0
         };
         let lw = if it.label.is_empty() { 0.0 } else { rune::text::measure(&it.label, &[], UI, None).0 };
         all_finite &= lw.is_finite();
-        max_w = max_w.max(badge + lw);
+        max_w = max_w.max(nest::indent(it.depth) + badge + lw);
     }
     for m in media {
         let fw = if m.file.is_empty() { 0.0 } else { rune::text::measure(&m.file, &[], shells_view::COMMAND, None).0 };
         all_finite &= fw.is_finite();
-        let dw = ops_media_detail(m).map_or(0.0, |d| {
+        let dw = shells_view::media_detail(m).map_or(0.0, |d| {
             let w = if d.is_empty() { 0.0 } else { rune::text::measure(&d, &[], UI, None).0 };
             all_finite &= w.is_finite();
             6.0 + w
         });
-        max_w = max_w.max(fw + dw);
+        max_w = max_w.max(nest::ROW_PAD + fw + dw);
     }
     (max_w, all_finite && max_w.is_finite())
 }
@@ -214,21 +200,23 @@ fn cached_span_w(items: &[Running], media: &[jobs::Media]) -> f32 {
 }
 
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
-    let items = ops_running_subagents_rc(host, id);
-    let scripts = ops_scripts(host, id);
-    let media = ops_media(host, id);
-    let shell_items = ops_shells_running_for(host, id);
+    let items = cache::running_subagents_rc(host, id);
+    let scripts = jobs::scripts(host, id);
+    let media = jobs::media(host, id);
+    let shell_items: Vec<Shell> = shells::running_for(host, id).into_iter().cloned().collect();
     if items.is_empty() && scripts.is_empty() && media.is_empty() && shell_items.is_empty() { return None; }
-    let clock = ops_panel_clock(host);
+    let clock = panel_clock(host);
+    let rows = nest::rows(host, id, &items);
     let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(media.iter().map(|m| m.started)).chain(shell_items.iter().map(|sh| sh.started));
-    let time_w = ops_max_time_w(clock, starts);
+    let time_w = shells_view::max_time_w(clock, starts);
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't
     // jump; skip measuring labels and commands whose natural width would be discarded.
     let width = if scripts.is_empty() && shell_items.is_empty() {
         let span = cached_span_w(&items, &media);
-        // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task and the shared
-        // trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
-        let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + ops_panel_end_w(time_w);
+        // Panel inset 4 + hairline 0.5, the row's right inset 4, then the nesting inset, mark,
+        // the task and the shared trailing column, 6 after the mark and 2
+        // (`6 + END_GAP_EXTRA`) before the column.
+        let natural = 2.0 * (PANEL_PAD + 0.5) + nest::ROW_PAD + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
         natural.clamp(PANEL_MIN_W, PANEL_W).ceil().min(panel_width())
     } else {
         panel_width()
@@ -237,8 +225,8 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let has_sep = !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty());
     let row_h = panel_row();
     let total_h = n as f32 * row_h + if has_sep { SEP_H } else { 0.0 } + 2.0 * PANEL_PAD;
-    let label = activity::summary(items.len(), scripts.len() + media.len(), ops_media_count(&media), shell_items.len()).label;
-    Some(PanelLayout { items, scripts, media, shell_items, has_sep, row_h, time_w, width, total_h, h: total_h.min(PANEL_MAX_H), overflows: total_h > PANEL_MAX_H + 0.5, label })
+    let label = activity::summary(items.len(), scripts.len() + media.len(), jobs::media_count(&media), shell_items.len()).label;
+    Some(PanelLayout { items, rows, scripts, media, shell_items, has_sep, row_h, time_w, width, total_h, h: total_h.min(PANEL_MAX_H), overflows: total_h > PANEL_MAX_H + 0.5, label })
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
@@ -246,27 +234,31 @@ fn subagent_name(it: &Running) -> String {
     session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
 }
 
-fn build_subagent_row<H: PanelHost>(raw: &H, host: &dyn SubagentsHost, p: &Pal, id: &str, it: &Running, clock: i64, time_w: f32) -> El {
+fn build_subagent_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str, it: &Running, nesting: &nest::NestRow, clock: i64, time_w: f32) -> El {
     let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
     let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
     let (name, model) = (subagent_name(it), host.subagent_model(&it.session));
     let ms = (it.started > 0).then(|| clock - it.started);
-    let end_el = raw.end(p, &it.session, activity::Kind::Subagent, ms, time_w);
-    let lead = ops_subagent_lead(p, model.as_ref().and_then(|m| m.provider_icon), ops_subagent_dot(host, p, &it.session));
-    build_subagent_row_shell(p, it, name, model.as_ref(), lead, end_el)
-        .on_visible(move |s: &mut H, on, tx: &mut Tx| s.run(|h| prefetch_on_visible(h, &visible, on, tx)))
-        .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| s.run(|h| prefetch_on_pointer_move(h, &hover, ev, tx)))
-        .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| open_child_instant(h, &parent, &child, &title, &agent, tx)))
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| ops_stop_on_delete(h, &stop_key, activity::Kind::Subagent, ev, tx)))
+    let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, time_w);
+    let lead = marks::subagent_lead(p, model.as_ref().and_then(|m| m.provider_icon), marks::subagent_dot(host, p, &it.session), it.idle);
+    let end_el = if it.idle { end_el.opacity(0.6) } else { end_el };
+    build_subagent_row_shell(p, it, nesting, name, model.as_ref(), lead, end_el)
+        .on_visible(move |s: &mut H, on, tx: &mut Tx| prefetch_on_visible(s, &visible, on, tx))
+        .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| prefetch_on_pointer_move(s, &hover, ev, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| open_child_instant(s, &parent, &child, &title, &agent, tx))
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx))
 }
 
-fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&SubagentModel>, leading: El, end_el: El) -> El {
+fn build_subagent_row_shell(p: &Pal, it: &Running, nesting: &nest::NestRow, name: String, model: Option<&SubagentModel>, leading: El, end_el: El) -> El {
     let label = if name.is_empty() { it.label.clone() } else { format!("{name} {}", it.label) };
     let mut r = with_prefixed_key("sub-", &it.session, |k| row().key(k))
-        .role("menuitem").label(label).w_full().h(panel_row()).px(4.0).gap(6.0).center_y().radius(ROW_RADIUS)
-        .focus_default(p).hover(p.row_active).hover_group_focus().child(leading)
-        .children((!name.is_empty()).then(|| session_view::popover::badge(p, &name).key("agent")))
-        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(p.muted).truncate_fade_width(shells_view::TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
+        .role("menuitem").label(label).w_full().h(panel_row()).pl(nest::indent(nesting.depth)).pr(nest::ROW_PAD).gap(6.0).center_y().radius(ROW_RADIUS)
+        .focus_default(p).hover(p.row_active).hover_group_focus().children(nest::guides(p, nesting)).child(leading)
+        .children((!name.is_empty()).then(|| {
+            let badge = session_view::popover::badge(p, &name).key("agent");
+            if it.idle { badge.opacity(0.6) } else { badge }
+        }))
+        .child(text(it.label.clone()).key("label").dir(rune::Direction::Auto).font(UI).color(if it.idle { p.faint } else { p.muted }).truncate_fade_width(shells_view::TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
         .child(end_el);
     if let Some(m) = model {
         let mut tip = match &m.variant {
@@ -283,8 +275,9 @@ fn build_subagent_row_shell(p: &Pal, it: &Running, name: String, model: Option<&
 }
 
 fn build_panel_frame(knobs: &Knobs, p: &Pal, id: &str, width: f32, label: String, rows: El) -> El {
-    with_prefixed_key("activity-panel-", id, |k| col().key(k))
-        .role("menu").label(label).above(format!("activity-chip-{id}"), 8.0).w(width).radius(PANEL_RADIUS)
+    let frame = with_prefixed_key("activity-panel-", id, |k| col().key(k)).role("menu").label(label);
+    with_prefixed_key("activity-chip-", id, |anchor| frame.above(anchor, 8.0))
+        .w(width).radius(PANEL_RADIUS)
         .fill(p.layer1).elevate(p.floating).clip_soft(0.0)
         .transition(session_view::popover::motion::transition(knobs, rune::Side::Top, rune::Align::Start))
         .child(rows)
@@ -319,139 +312,5 @@ fn prefetch_on_pointer_move(host: &mut dyn SubagentsHost, id: &str, ev: PointerE
 
 fn open_child_instant(host: &mut dyn SubagentsHost, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
     tx.instant();
-    ops_open_child(host, parent, child, title, agent, tx);
-}
-
-trait PanelHost: 'static {
-    fn as_subagents_host(&self) -> Option<&dyn SubagentsHost>;
-    fn shells_panel(&self, p: &Pal, id: &str) -> Option<El>;
-    fn script_row(&self, p: &Pal, sc: &jobs::Script, time_w: f32) -> El;
-    fn media_row(&self, p: &Pal, m: &jobs::Media, time_w: f32) -> El;
-    fn shell_row(&self, p: &Pal, sh: &Shell, time_w: f32) -> El;
-    fn end(&self, p: &Pal, key: &str, kind: activity::Kind, ms: Option<i64>, time_w: f32) -> El;
-    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost));
-    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool;
-}
-
-#[cfg(target_arch = "wasm32")]
-impl<H: 'static> PanelHost for H {
-    fn as_subagents_host(&self) -> Option<&dyn SubagentsHost> { split_bridge::as_host(self) }
-    fn shells_panel(&self, p: &Pal, id: &str) -> Option<El> { split_bridge::shells_view_panel(self, p, id) }
-    fn script_row(&self, p: &Pal, sc: &jobs::Script, time_w: f32) -> El { split_bridge::shells_view_script_row(self, p, sc, time_w) }
-    fn media_row(&self, p: &Pal, m: &jobs::Media, time_w: f32) -> El { split_bridge::shells_view_media_row(self, p, m, time_w) }
-    fn shell_row(&self, p: &Pal, sh: &Shell, time_w: f32) -> El { split_bridge::shells_view_row_of(self, p, sh, time_w) }
-    fn end(&self, p: &Pal, key: &str, kind: activity::Kind, ms: Option<i64>, time_w: f32) -> El { split_bridge::shells_view_end(self, p, key, kind, ms, time_w) }
-    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost)) { split_bridge::with_host_mut(self, f); }
-    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool { split_bridge::with_host_mut_or(self, false, f) }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl<H: SubagentsHost + 'static> PanelHost for H {
-    fn as_subagents_host(&self) -> Option<&dyn SubagentsHost> { Some(self) }
-    fn shells_panel(&self, p: &Pal, id: &str) -> Option<El> { shells_view::panel(self, p, id) }
-    fn script_row(&self, p: &Pal, sc: &jobs::Script, time_w: f32) -> El { shells_view::script_row(self, p, sc, time_w) }
-    fn media_row(&self, p: &Pal, m: &jobs::Media, time_w: f32) -> El { shells_view::media_row(self, p, m, time_w) }
-    fn shell_row(&self, p: &Pal, sh: &Shell, time_w: f32) -> El { shells_view::row_of(self, p, sh, time_w) }
-    fn end(&self, p: &Pal, key: &str, kind: activity::Kind, ms: Option<i64>, time_w: f32) -> El { shells_view::end(self, p, key, kind, ms, time_w) }
-    fn run(&mut self, f: impl FnOnce(&mut dyn SubagentsHost)) { f(self); }
-    fn run_key(&mut self, f: impl FnOnce(&mut dyn SubagentsHost) -> bool) -> bool { f(self) }
-}
-
-#[inline]
-fn ops_running_subagents_rc(host: &dyn SubagentsHost, id: &str) -> Rc<[Running]> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::running_subagents_rc(host, id) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { cache::running_subagents_rc(host, id) }
-}
-#[inline]
-fn ops_scripts(host: &dyn SubagentsHost, id: &str) -> Vec<jobs::Script> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::jobs_scripts(host, id) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { jobs::scripts(host, id) }
-}
-#[inline]
-fn ops_media(host: &dyn SubagentsHost, id: &str) -> Vec<jobs::Media> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::jobs_media(host, id) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { jobs::media(host, id) }
-}
-#[inline]
-fn ops_media_count(media: &[jobs::Media]) -> activity::MediaCount {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::jobs_media_count(media) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { jobs::media_count(media) }
-}
-#[inline]
-fn ops_shells_running_for(host: &dyn SubagentsHost, id: &str) -> Vec<Shell> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_running_for(host, id) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells::running_for(host, id).into_iter().cloned().collect() }
-}
-#[inline]
-fn ops_panel_clock(host: &dyn SubagentsHost) -> i64 {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::panel_clock_core(host) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { panel_clock(host) }
-}
-#[inline]
-fn ops_subagent_lead(p: &Pal, icon: Option<&'static rune::Icon>, dot: Option<Color>) -> El {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::subagent_lead(p, icon, dot) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { marks::subagent_lead(p, icon, dot) }
-}
-#[inline]
-fn ops_subagent_dot(host: &dyn SubagentsHost, p: &Pal, id: &str) -> Option<Color> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::subagent_dot(host, p, id) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { marks::subagent_dot(host, p, id) }
-}
-#[inline]
-fn ops_open_child(host: &mut dyn SubagentsHost, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
-    #[cfg(target_arch = "wasm32")]
-    split_bridge::open_child_core(host, parent, child, title, agent, tx);
-    #[cfg(not(target_arch = "wasm32"))]
     open_child(host, parent, child, title, agent, tx);
-}
-#[inline]
-fn ops_stop_on_delete(host: &mut dyn SubagentsHost, key: &str, kind: activity::Kind, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_view_stop_on_delete(host, key, kind, ev, tx) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells_view::stop_on_delete(host, key, kind, ev, tx) }
-}
-#[inline]
-fn ops_badge_w(name: &str) -> f32 {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_view_badge_w(name) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells_view::badge_w(name) }
-}
-#[inline]
-fn ops_media_detail(m: &jobs::Media) -> Option<String> {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_view_media_detail(m) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells_view::media_detail(m) }
-}
-#[inline]
-fn ops_max_time_w(clock: i64, starts: impl Iterator<Item = i64>) -> f32 {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_view_max_time_w(clock, starts) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells_view::max_time_w(clock, starts) }
-}
-#[inline]
-fn ops_panel_end_w(w: f32) -> f32 {
-    #[cfg(target_arch = "wasm32")]
-    { split_bridge::shells_view_panel_end_w(w) }
-    #[cfg(not(target_arch = "wasm32"))]
-    { shells_view::panel_end_w(w) }
 }

@@ -24,8 +24,6 @@ use crate::frontmatter::Property;
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub(in crate::markdown) use store::enforce_budget_after_growth;
 pub(super) use store::{evict_slot_id, peek_math, prepare_doc, tls_estimated_bytes};
-#[cfg(target_arch = "wasm32")]
-pub(super) use store::evict_all;
 pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
@@ -239,6 +237,27 @@ impl DocRecall {
         self.step_anchor(AnchorEvent::Mount)
     }
 
+    fn on_unmount(&self) {
+        if self.anchor.get() != AnchorState::Mounted {
+            return;
+        }
+        let saved = self.capture_saved_scroll();
+        self.step_anchor(AnchorEvent::Unmounted(saved));
+    }
+
+    fn parked_scroll(&self) -> Option<SavedScroll> {
+        match self.anchor.get() {
+            AnchorState::Parked(saved) => Some(saved),
+            AnchorState::Top | AnchorState::Mounted => None,
+        }
+    }
+
+    fn seed_parked(&self, saved: SavedScroll) {
+        if self.anchor.get() == AnchorState::Top {
+            self.anchor.set(AnchorState::Parked(saved));
+        }
+    }
+
     pub(super) fn note_explicit_seek(&self) {
         self.step_anchor(AnchorEvent::ExplicitSeek);
     }
@@ -405,14 +424,16 @@ impl DocRecall {
         if !scrolled_y.is_finite() || scrolled_y <= 0.5 {
             return None;
         }
+        let (vis_a, vis_b) = self.visible.get();
         let rows = self.rows.borrow();
-        if let Some(m0) = rows.get(&0) {
+        if vis_a == 0
+            && let Some(m0) = rows.get(&0)
+        {
             let (y0, h0) = m0.yh.get();
             if h0 > 0.0 && y0 >= vy {
                 return Some(SavedScroll::OffsetY(scrolled_y));
             }
         }
-        let (vis_a, vis_b) = self.visible.get();
         let anchor = (vis_a..vis_b).find_map(|row| {
             let (ry, rh) = rows.get(&row)?.yh.get();
             (rh > 0.0 && ry + rh > vy + 0.5).then_some(SavedScroll::RowAnchor {
@@ -456,8 +477,7 @@ pub(super) struct MountGuard {
 
 impl Drop for MountGuard {
     fn drop(&mut self) {
-        let saved = self.recall.capture_saved_scroll();
-        self.recall.step_anchor(AnchorEvent::Unmounted(saved));
+        self.recall.on_unmount();
     }
 }
 
@@ -638,7 +658,13 @@ mod recall_ops {
 
     impl<H: 'static> RecallOps for Wire<H> {
         fn wire_mount(&self, viewport: El, recall: Rc<DocRecall>, skey: String, vdoc: Rc<VirtualDoc>) -> El {
-            viewport.on_mount(move |_: &mut H, tx: &mut Tx| apply_mount_recall(&recall, &skey, &vdoc, tx))
+            let recall_unmount = Rc::clone(&recall);
+            viewport
+                .on_mount(move |_: &mut H, tx: &mut Tx| apply_mount_recall(&recall, &skey, &vdoc, tx))
+                .on_unmount(move |_: &mut H, tx: &mut Tx| {
+                    recall_unmount.on_unmount();
+                    tx.live_only();
+                })
         }
 
         fn wire_drawn(&self, scroller: El, recall: Rc<DocRecall>, skey: String, frame: ReadFrame) -> El {
